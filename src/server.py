@@ -27,7 +27,7 @@ _real_stdout = sys.stdout
 sys.stdout = sys.stderr
 from tools import (
     workflow, granular, convert, query, validate_tool, render, scene_ops, animate,
-    prompts, semantics,
+    prompts, semantics, bridge_tools,
 )
 sys.stdout = _real_stdout
 
@@ -65,6 +65,11 @@ or defaulted containerField makes a conforming viewer silently drop or misfile t
 - DEF before USE: a USE must appear AFTER the DEF it references, in document order.
 - ROUTE field types and access types must match source->target.
 
+PHYSICS (X3D <-> MuJoCo bridge, contract x3d-mujoco/0.1): `mjcf_to_x3d` turns a MuJoCo model into \
+an X3D scene and lists what was lost; `simulate` runs MJCF, a bridge scene or an experiment package \
+on MuJoCo and returns a trial record; `validate_scene` checks a scene or package against X3D and the \
+bridge contract.
+
 When unsure, the answer is describe_node + validate_semantic -- not recall."""
 
 _fastmcp_kwargs = {}
@@ -84,6 +89,7 @@ scene_ops.register(mcp)
 animate.register(mcp)
 prompts.register(mcp)
 semantics.register(mcp)
+bridge_tools.register(mcp)  # X3D <-> MuJoCo bridge (needs the optional `mujoco` package)
 
 
 # Friendly responses on the root and /pulse paths under HTTP transport.
