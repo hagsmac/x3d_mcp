@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from validation.semantic import validate_semantic
+from validation.semantic import semantic_diagnostics, validate_semantic
 
 
 def _wrap(scene_body: str, profile: str = "Immersive") -> str:
@@ -315,6 +315,42 @@ def test_clean_names_not_flagged():
         '<Appearance><Material/></Appearance><Box/></Shape></Transform>'
         '<Viewpoint description="v"/>'))
     assert "naming-convention" not in report
+
+
+# A `name` the object model types as a plain SFString is a free-text label, not an XML name: the four CAD
+# product-structure nodes and the six metadata nodes. Found by x3d.loom x3d.engineering/ifc-truss (28 Nov 2026):
+# a truss of 33 CADParts that the X3D 4.0 schema accepts drew 34 whitespace errors from this check.
+
+def test_cad_and_metadata_names_are_free_text():
+    report = validate_semantic(_wrap(
+        '<CADAssembly name="Court canopy truss"><CADPart name="Column -4/1">'
+        '<MetadataSet containerField="metadata" name="IFC property set">'
+        '<MetadataString containerField="value" name="dc.title" value=\'"x"\'/>'
+        '<MetadataString containerField="value" name="3rd-party id" value=\'"y"\'/></MetadataSet>'
+        '<CADFace name="BC1 body"><Shape containerField="shape"><Appearance><Material/></Appearance><Box/></Shape></CADFace>'
+        '</CADPart></CADAssembly><CADLayer name="Level 1"/>', profile="Full"))
+    assert "naming-convention" not in report
+
+
+def test_free_text_name_nodes_are_exactly_the_ten_the_object_model_names():
+    from x3d_utils.x3duom import get_x3duom
+    assert get_x3duom().get_free_text_name_nodes() == frozenset({
+        "CADAssembly", "CADFace", "CADLayer", "CADPart", "MetadataBoolean", "MetadataDouble",
+        "MetadataFloat", "MetadataInteger", "MetadataSet", "MetadataString"})
+
+
+def test_nmtoken_names_and_every_def_are_still_checked():
+    # HAnimJoint name is SFString restricted to xs:NMTOKEN in the object model: whitespace stays an error
+    report = validate_semantic(_wrap('<HAnimHumanoid name="h"><HAnimJoint name="l hip" containerField="skeleton"/></HAnimHumanoid>'))
+    assert "naming-convention" in report and "contains whitespace" in report
+    # a DEF on a CAD node is an XML ID like any other
+    report = validate_semantic(_wrap('<CADPart DEF="my part" name="fine label"/>', profile="Full"))
+    assert "naming-convention" in report and "DEF='my part'" in report and "name='fine label'" not in report
+    # a field declaration's name is an NMTOKEN
+    report = validate_semantic(_wrap(
+        '<ProtoDeclare name="P"><ProtoInterface><field name="my.field" type="SFFloat" accessType="inputOutput" value="0"/>'
+        '</ProtoInterface><ProtoBody><Group/></ProtoBody></ProtoDeclare>'))
+    assert "naming-convention" in report and "my.field" in report
 
 
 # ---- ROUTE-aware unused-DEF ----
@@ -917,3 +953,103 @@ def test_hanim_names_skipped_for_hanim1_in_x3d3():
     assert "hanim-joint-name" not in validate_semantic(doc)
     doc = _wrap(_humanoid("<HAnimJoint DEF='a' name='l_wrist'/>", "2.0")).replace('version="4.1"', 'version="3.3"')
     assert "hanim-joint-name" in validate_semantic(doc)
+
+
+# ---- An SFNode field holds one node (sfnode-multiple) ----
+# The XSD content models do not count children per field: every "valid" case below passes validate_xml.
+
+_SFNODE_FAULTS = {
+    "two Material in one Appearance":
+        "<Shape><Appearance><Material/><Material diffuseColor='1 0 0'/></Appearance><Box/></Shape>",
+    "a Material and a USE of it":
+        "<Shape><Appearance><Material DEF='M'/><Material USE='M'/></Appearance><Box/></Shape>",
+    "two Coordinate in one IndexedFaceSet":
+        "<Shape><IndexedFaceSet coordIndex='0 1 2 -1'><Coordinate point='0 0 0 1 0 0 0 1 0'/>"
+        "<Coordinate point='0 0 0 1 0 0 0 1 1'/></IndexedFaceSet></Shape>",
+    "two textures in Appearance.texture":
+        "<Shape><Appearance><ImageTexture url='\"a.png\"'/><ImageTexture url='\"b.png\"'/></Appearance><Box/></Shape>",
+    "two baseTexture on a PhysicalMaterial":
+        "<Shape><Appearance><PhysicalMaterial><ImageTexture containerField='baseTexture' url='\"a.png\"'/>"
+        "<ImageTexture containerField='baseTexture' url='\"b.png\"'/></PhysicalMaterial></Appearance><Box/></Shape>",
+    "two proxy shapes in a Collision":
+        "<Collision><Shape containerField='proxy'><Box/></Shape><Shape containerField='proxy'><Sphere/></Shape></Collision>",
+    "two sources in a Sound":
+        "<Sound><AudioClip url='\"a.wav\"'/><AudioClip url='\"b.wav\"'/></Sound>",
+}
+
+_SFNODE_CLEAN = {
+    "one node in each of two fields":
+        "<Shape><Appearance><Material/><Material containerField='backMaterial'/></Appearance><Box/></Shape>",
+    "baseTexture and normalTexture":
+        "<Shape><Appearance><PhysicalMaterial><ImageTexture containerField='baseTexture' url='\"a.png\"'/>"
+        "<ImageTexture containerField='normalTexture' url='\"b.png\"'/></PhysicalMaterial></Appearance><Box/></Shape>",
+    "an MFNode field with several nodes":
+        "<Shape><Appearance><MultiTexture><ImageTexture url='\"a.png\"'/><ImageTexture url='\"b.png\"'/>"
+        "</MultiTexture></Appearance><Box/></Shape>",
+    "MetadataSet values":
+        "<Transform><MetadataSet name='s'><MetadataString containerField='value' name='a'/>"
+        "<MetadataString containerField='value' name='b'/></MetadataSet></Transform>",
+    "coord, color, normal and texCoord together":
+        "<Shape><IndexedFaceSet coordIndex='0 1 2 -1'><Coordinate point='0 0 0 1 0 0 0 1 0'/>"
+        "<Color color='1 0 0 0 1 0 0 0 1'/><Normal vector='0 0 1 0 0 1 0 0 1'/>"
+        "<TextureCoordinate point='0 0 1 0 0 1'/></IndexedFaceSet></Shape>",
+    "a proxy beside children":
+        "<Collision><Shape containerField='proxy'><Box/></Shape><Shape><Sphere/></Shape><Shape><Cone/></Shape></Collision>",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SFNODE_FAULTS))
+def test_sfnode_multiple_flagged_where_the_xsd_passes(name):
+    from validation.validate import validate_xml
+    xml = _wrap(_SFNODE_FAULTS[name], profile="Full")
+    assert validate_xml(xml)["valid"], "the point of the check: the schema accepts this"
+    report = validate_semantic(xml)
+    assert report.count("[sfnode-multiple]") == 1 and "## Errors" in report
+
+
+@pytest.mark.parametrize("name", sorted(_SFNODE_CLEAN))
+def test_sfnode_multiple_silent_on_legal_scenes(name):
+    assert "sfnode-multiple" not in validate_semantic(_wrap(_SFNODE_CLEAN[name], profile="Full"))
+
+
+def test_sfnode_multiple_reports_each_extra_child_and_names_the_first():
+    body = ("<Shape><Appearance><Material DEF='Keep'/><Material DEF='Extra1'/><Material DEF='Extra2'/>"
+            "</Appearance><Box/></Shape>")
+    report = validate_semantic(_wrap(body))
+    assert report.count("[sfnode-multiple]") == 2
+    assert "Appearance.material is an SFNode field" in report and "DEF='Keep'" in report
+
+
+def test_sfnode_multiple_leaves_a_wrong_containerfield_to_its_own_check():
+    # two bare Metadata nodes default to containerField 'value', which a Transform does not have
+    report = validate_semantic(_wrap("<Transform><MetadataString name='a'/><MetadataString name='b'/></Transform>"))
+    assert "containerfield-unknown" in report and "sfnode-multiple" not in report
+
+
+# geo-coordinate-range ------------------------------------------------------------------------------
+
+def _geo(body: str) -> str:
+    return ("<X3D profile='Full' version='4.0'><Scene>" + body + "</Scene></X3D>")
+
+
+@pytest.mark.parametrize("body, level, needle", [
+    ("<GeoLocation geoCoords='137 30 0'/>", "error", "look swapped"),                       # lon lat written as lat lon
+    ("<GeoLocation geoSystem='\"GD\" \"WE\"' geoCoords='-95.5 200 0'/>", "error", "latitude -95.5"),
+    ("<GeoViewpoint position='29.98 231.13 100'/>", "warning", "longitude value(s) outside"),
+    ("<GeoLocation geoSystem='\"GD\" \"longitude_first\"' geoCoords='31.13 137 0'/>", "error", "longitude_first"),
+    ("<Shape><IndexedLineSet coordIndex='0 1 -1'><GeoCoordinate point='29.9 31.1 0 120 31.1 0'/></IndexedLineSet></Shape>", "error", "1 latitude"),
+])
+def test_geo_coordinate_out_of_range(body, level, needle):
+    hits = [d for d in semantic_diagnostics(_geo(body)) if d.check == "geo-coordinate-range"]
+    assert len(hits) == 1 and hits[0].level == level and needle in hits[0].message, [d.message for d in hits]
+
+
+@pytest.mark.parametrize("body", [
+    "<GeoLocation geoCoords='29.9792 31.1342 60'/>",
+    "<GeoLocation geoSystem='\"GD\" \"longitude_first\"' geoCoords='137 30 0'/>",          # legal once the order is declared
+    "<GeoLocation geoSystem='\"UTM\" \"Z36\"' geoCoords='3318000 326000 60'/>",              # not geodetic: left alone
+    "<GeoLocation geoSystem='\"GC\"' geoCoords='4700000 2800000 3200000'/>",
+    "<GeoViewpoint position='-90 180 0'/>",
+])
+def test_geo_coordinate_in_range_is_quiet(body):
+    assert [d for d in semantic_diagnostics(_geo(body)) if d.check == "geo-coordinate-range"] == []

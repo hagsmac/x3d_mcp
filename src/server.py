@@ -42,7 +42,8 @@ _real_stdout = sys.stdout
 sys.stdout = sys.stderr
 from tools import (
     workflow, granular, convert, query, validate_tool, render, scene_ops, animate,
-    claims as claim_tools, prompts, semantics, perceive as perceive_tool,
+    claims as claim_tools, prompts, semantics, semantic_web, scene_brief as brief_tools,
+    scene_evidence as evidence_tools, source_tools, perceive as perceive_tool,
 )
 from tools import transfer as blob_tools
 from tools import splats as splat_tools
@@ -70,7 +71,19 @@ still be visually wrong (off-camera, unlit, mis-scaled).
 Rule: a scene is not finished until validate_semantic is clean AND you have rendered it.
 
 For any multi-step task, START from a prompt (build_scene, animate_scene, audit_scene, \
-convert_to_x3dom). They encode the known-good tool order so you don't have to rediscover it.
+semantic_audit, convert_to_x3dom). They encode the known-good tool order so you don't have to rediscover it.
+
+MEANING, NOT ONLY SYNTAX (the semantic_audit prompt runs this): `scene_to_rdf` turns a scene into RDF \
+(X3D Ontology 4.1 terms, the Consortium X3dToTurtle conventions) and returns a `graph_id`; \
+`sparql_scene(graph_id=..., sparql=...)` answers questions about it (which Shapes lack an Appearance, \
+what a ROUTE chain drives, every geometry via `a/rdfs:subClassOf*`; pass `result_format="typed"` when \
+datatypes, unbound values or blank nodes matter, and use ORDER BY when order does); `shacl_validate(graph_id=...)` \
+checks it against shapes and names each offending node, its DEF, the check and a fix; then \
+`validate_x3d` + `validate_semantic` for schema and order (RDF keeps no document order); record what \
+you verified with `claim_append`, passing the `instrument` object these tools return. `rdf_infer` shows \
+what reasoning adds (subclass-only by default); `ontology_vs_gate(child)` compares the ontology's map of \
+where a node may go with the X3DUOM gate (`where_can_place`) and the XSD. The ontology proposes, the \
+shapes dispose, the validators gate: an ontology answer is never a validity verdict.
 
 NON-OBVIOUS RULES THAT CAUSE SILENT FAILURES (validate_semantic enforces all of these):
 - containerField: every child node belongs to a specific *field* of its parent. A node's DEFAULT \
@@ -81,6 +94,16 @@ or defaulted containerField makes a conforming viewer silently drop or misfile t
 `autofix_x3d` rewrites these for you and returns the corrected document.
 - DEF before USE: a USE must appear AFTER the DEF it references, in document order.
 - ROUTE field types and access types must match source->target.
+
+SMALL ANSWERS ABOUT A BIG SCENE: `scene_brief(content|path|blob_id, budget_bytes=...)` returns a trust-tiered \
+description of a scene in a size you set (nodes, bounds, camera, lights, ROUTE counts, validator verdicts) and \
+never contains text the scene's author wrote; it is a slice, not a proof, so still validate and render.
+
+EVIDENCE FOR VALUES: `scene_evidence(content|path|blob_id, claims=[{field, value, quote}], sources=[{id, text}])` checks that each quote is in \
+its source, that the value is in the quote and that the scene holds that value; it returns verdicts, offsets and handles, never \
+the quotes. "verified" means the quote contains the value, not that it is the right place.
+
+REPAIRS YOU CAN REVIEW: `source_witness_audit` locates DEF/USE/ROUTE faults by byte span in the exact source; `patch_x3d_attribute(def_name, attribute, new_value, expected_sha256)` changes one value and keeps every other byte, refusing a stale hash or an ambiguous DEF. Before turning SHACL inference on, `shacl_counterfactual` shows which violations inference hides (not repairs) and which results it adds.
 
 When unsure, the answer is describe_node + validate_semantic -- not recall."""
 
@@ -133,7 +156,11 @@ scene_ops.register(mcp)
 animate.register(mcp)
 prompts.register(mcp)
 semantics.register(mcp)
+semantic_web.register(mcp)
 claim_tools.register(mcp)
+brief_tools.register(mcp)
+evidence_tools.register(mcp)
+source_tools.register(mcp)
 perceive_tool.register(mcp)
 
 if _SPLATS:

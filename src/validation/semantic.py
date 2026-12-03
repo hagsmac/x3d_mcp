@@ -220,6 +220,15 @@ def _check_empty_groups(scene: etree._Element) -> list[Diagnostic]:
                     # A USE reference reuses the DEF'd node wholesale; it is
                     # intentionally childless and not an empty group.
                     continue
+                parent = el.getparent()
+                if parent is not None and etree.QName(parent).localname in ("LOD", "Switch"):
+                    # An empty level of a LOD or choice of a Switch is how "draw nothing" is written.
+                    continue
+                name = el.get("DEF")
+                if name and any(o.get("USE") == name or (etree.QName(o).localname == "ROUTE" and o.get("toNode") == name)
+                                for o in scene.iter() if isinstance(o.tag, str)):
+                    # Filled at run time: a Script holds it through USE, or a ROUTE sends it children.
+                    continue
                 def_name = el.get("DEF", "")
                 label = f" (DEF={def_name!r})" if def_name else ""
                 diagnostics.append(Diagnostic(
@@ -521,6 +530,101 @@ def _check_containerfield(scene: etree._Element) -> list[Diagnostic]:
     return diagnostics
 
 
+def _check_sfnode_multiple(scene: etree._Element) -> list[Diagnostic]:
+    """An SFNode field holds one node: flag the second and later children filed in the same single-node field.
+
+    The XSD content models do not count children per field, so two Material nodes in one Appearance, or two
+    Coordinate nodes in one IndexedFaceSet, validate; a browser keeps one and silently drops the other. The
+    X3DUOM gives each field's type, and that is all this reads. Children whose containerField does not name
+    an SFNode field of the parent are left to _check_containerfield. A USE counts: it occupies the field.
+    """
+    diagnostics: list[Diagnostic] = []
+    nodes = get_x3duom().get_concrete_nodes()
+    for parent in scene.iter():
+        ptag = _local_tag(parent)
+        if ptag not in nodes:
+            continue
+        pfields = _node_field_map(ptag, nodes)
+        seen: dict[str, etree._Element] = {}
+        for child in parent:
+            ctag = _local_tag(child)
+            if ctag not in nodes:
+                continue
+            cf = child.get("containerField") or (None if ctag == "ProtoInstance" else nodes[ctag]["containerField"])
+            field = pfields.get(cf) if cf else None
+            if field is None or field.get("type") != "SFNode":
+                continue
+            first = seen.setdefault(cf, child)
+            if first is not child:
+                diagnostics.append(Diagnostic(
+                    level="error", check="sfnode-multiple",
+                    message=f"{ptag}.{cf} is an SFNode field and holds one node, but this {ctag} is a second "
+                            f"child filed there (after {_label(first)}). A browser keeps only one. Remove one, "
+                            f"or give it the containerField of the field it is meant for.",
+                    node_tag=ctag, def_name=child.get("DEF", "")))
+    return diagnostics
+
+
+_GEO_COORD_FIELDS = {
+    "GeoLocation": ("geoCoords",), "GeoOrigin": ("geoCoords",), "GeoViewpoint": ("position",),
+    "GeoElevationGrid": ("geoGridOrigin",), "GeoLOD": ("center",), "GeoTransform": ("geoCenter",),
+    "GeoProximitySensor": ("geoCenter",), "GeoCoordinate": ("point",), "GeoPositionInterpolator": ("keyValue",),
+}
+
+
+def _check_geo_range(scene: etree._Element) -> list[Diagnostic]:
+    """Geodetic coordinates must be possible: latitude within -90..90, longitude within -180..180.
+
+    The XSD types these fields as plain SFVec3d/MFVec3d, so a latitude of 137 validates. X3D writes geodetic
+    (GD) coordinates latitude first unless geoSystem says "longitude_first", and writing them the other way
+    round is the commonest geospatial mistake; a range test catches every swap whose longitude is past 90.
+    Only GD systems are read (the default); UTM and GC values are left alone. One diagnostic per field.
+    """
+    diagnostics: list[Diagnostic] = []
+    for el in scene.iter():
+        tag = _local_tag(el)
+        for field in _GEO_COORD_FIELDS.get(tag, ()):
+            raw = el.get(field)
+            if not raw:
+                continue
+            system = re.findall(r"[A-Za-z_]+", el.get("geoSystem") or "GD")
+            if not system or system[0] not in ("GD", "GDC"):
+                continue
+            try:
+                nums = [float(v) for v in raw.replace(",", " ").split()]
+            except ValueError:
+                continue                        # not numbers: the XSD reports that
+            lon_first = "longitude_first" in system
+            bad_lat = bad_lon = swapped = 0
+            first = None
+            for i in range(0, len(nums) - 2, 3):
+                a, b = nums[i], nums[i + 1]
+                lat, lon = (b, a) if lon_first else (a, b)
+                if abs(lat) > 90:
+                    bad_lat += 1
+                    swapped += abs(lon) <= 90
+                    first = first or (lat, lon)
+                elif abs(lon) > 180:
+                    bad_lon += 1
+                    first = first or (lat, lon)
+            if not (bad_lat or bad_lon):
+                continue
+            order = "longitude latitude elevation (geoSystem has longitude_first)" if lon_first else "latitude longitude elevation"
+            what = []
+            if bad_lat:
+                what.append(f"{bad_lat} latitude value(s) outside -90..90")
+            if bad_lon:
+                what.append(f"{bad_lon} longitude value(s) outside -180..180")
+            hint = (" The two look swapped: the other number would be a legal latitude." if swapped
+                    else "")
+            diagnostics.append(Diagnostic(
+                level="error" if bad_lat else "warning", check="geo-coordinate-range",
+                message=f"{tag}.{field} has {' and '.join(what)} (first: latitude {first[0]:g}, longitude {first[1]:g}). "
+                        f"Geodetic order here is {order}.{hint}",
+                node_tag=tag, def_name=el.get("DEF", "")))
+    return diagnostics
+
+
 def _check_use_before_def(scene: etree._Element) -> list[Diagnostic]:
     """A USE must reference a DEF that PRECEDES it in document order (ISO 19775-1).
 
@@ -555,6 +659,7 @@ _INTERP_ARITY = {
     "OrientationInterpolator": 4, "SquadOrientationInterpolator": 4,
     "CoordinateInterpolator": None, "NormalInterpolator": None,
     "CoordinateInterpolator2D": None,
+    "BooleanSequencer": 1, "IntegerSequencer": 1,      # one value per key, like the scalar interpolators
 }
 _INTERP_BASE = {"CoordinateInterpolator": 3, "NormalInterpolator": 3,
                 "CoordinateInterpolator2D": 2}
@@ -790,14 +895,22 @@ def _check_naming_conventions(scene: etree._Element) -> list[Diagnostic]:
     NMTOKEN check rejects periods on the construction path, but hyphens
     pass it, and content edited as raw XML never reaches x3d.py at all --
     this check is the only guard covering both paths.
+
+    A `name` is checked only where the object model makes it an XML name. On the
+    four CAD product-structure nodes and the six metadata nodes it is a plain
+    SFString, a free-text label ("Column -4/1", "dc.title"), and the XSD accepts
+    it; DEF and USE on those nodes are still checked.
     """
     diagnostics: list[Diagnostic] = []
     seen: set[tuple[str, str]] = set()
+    free_text_name = get_x3duom().get_free_text_name_nodes()
     for el in scene.iter():
         tag = _local_tag(el)
         if not tag:
             continue
         for attr in ("DEF", "USE", "name"):
+            if attr == "name" and tag in free_text_name:
+                continue
             value = el.get(attr)
             if not value or (attr, value) in seen:
                 continue
@@ -870,8 +983,8 @@ def _check_profile_components(root: etree._Element) -> list[Diagnostic]:
             level="error",
             check="profile-component",
             message=f"{m['node']} (component {m['component']} level {m['level']}, "
-                    f"{have}) is outside profile '{report.profile}'. Browsers that "
-                    f"enforce the header (X_ITE, x3d-tidy) refuse to load it.",
+                    f"{have}) is outside profile '{report.profile}'. A browser or "
+                    f"tool that enforces the header may refuse to load it.",
             node_tag=m["node"],
         ))
     diagnostics.append(Diagnostic(
@@ -1093,7 +1206,8 @@ def _label(el: etree._Element) -> str:
 
 _INDEXED = {"IndexedFaceSet": "coordIndex", "IndexedLineSet": "coordIndex",
             "IndexedTriangleSet": "index", "IndexedTriangleFanSet": "index",
-            "IndexedTriangleStripSet": "index", "IndexedQuadSet": "index"}
+            "IndexedTriangleStripSet": "index", "IndexedQuadSet": "index",
+            "PolylineEmitter": "coordIndex", "VolumeEmitter": "coordIndex"}
 
 
 def _check_index_bounds(scene: etree._Element) -> list[Diagnostic]:
@@ -1258,8 +1372,8 @@ def _check_interpolator_key_order(scene: etree._Element) -> list[Diagnostic]:
     diagnostics: list[Diagnostic] = []
     for el in scene.iter():
         tag = _local_tag(el)
-        if not (tag.endswith("Interpolator") or tag.endswith("Sequencer")) or el.get("key") is None:
-            continue
+        if not ("Interpolator" in tag or tag.endswith("Sequencer") or tag == "EaseInEaseOut") or el.get("key") is None:
+            continue                                   # "in", not endswith: PositionInterpolator2D ends in 2D
         k = _floats(el.get("key"))
         drops = [i for i in range(1, len(k)) if k[i] < k[i - 1]]
         if drops:
@@ -1506,6 +1620,8 @@ _ALL_CHECKS = [
     _check_def_use_consistency,
     _check_use_before_def,
     _check_containerfield,
+    _check_sfnode_multiple,
+    _check_geo_range,
     _check_shape_completeness,
     _check_empty_groups,
     _check_route_validity,
@@ -1555,6 +1671,16 @@ def semantic_diagnostics(xml_string: str) -> list[Diagnostic]:
     or count the findings themselves. Raises etree.XMLSyntaxError when the
     document is not well-formed and NoSceneError when it has no Scene.
     """
+    return _diagnostics(xml_string, None)
+
+
+def semantic_diagnostics_with_files(xml_string: str, base_dir) -> list[Diagnostic]:
+    """semantic_diagnostics plus the file checks: base_dir is the folder the scene lives in,
+    and the textures and Inline files its url fields name (inside that folder) are opened."""
+    return _diagnostics(xml_string, base_dir)
+
+
+def _diagnostics(xml_string: str, base_dir) -> list[Diagnostic]:
     root = etree.fromstring(xml_string.encode("utf-8"), _PARSER)
     scene = _find_scene(root)
     if scene is None:
@@ -1562,6 +1688,8 @@ def semantic_diagnostics(xml_string: str) -> list[Diagnostic]:
     diagnostics: list[Diagnostic] = _check_profile_components(root)
     for check_fn in _ALL_CHECKS:
         diagnostics.extend(check_fn(scene))
+    from validation.data_checks import data_diagnostics
+    diagnostics.extend(data_diagnostics(scene, base_dir))
     return diagnostics
 
 

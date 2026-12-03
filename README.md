@@ -151,7 +151,7 @@ Four layers, matching the X3D specification's own validation hierarchy:
 1. **Type checking at generation time** -- `x3d.py` enforces field types, ranges, and enumerations during scene construction
 2. **XSD validation** -- `lxml.etree.XMLSchema` against the bundled schema matching the document's `version` attribute: `x3d-4.0.xsd` for 4.0 (ratified), `x3d-4.1.xsd` for 4.1 (draft) and for documents with no version. X3D 3.x documents are checked against 4.0 (a superset of 3.3). When validation fails because a node exists only in a later version, the result's `notes` name the node and the version that has it (e.g. "EnvironmentLight ... added in X3D 4.1").
 3. **JSON Schema validation** -- `jsonschema.Draft202012Validator` against `x3d-4.0-JSONSchema.json` (Web3D Consortium, 364 `$defs`). Catches misspelled keys (`head`/`meta`/etc.), unknown node names inside `Scene`, missing required fields (`encoding`, `@version`, `@profile`, `Scene`), and wrong-type values. Web3D has not yet published a 4.1 JSON Schema, so the 4.0 schema is bundled in the meantime.
-4. **Semantic checks** -- imperative Python checks for authoring-level bugs XSD cannot express: nodes outside the declared profile and `<component>` statements (ISO/IEC 19775-1 clause 7.2.5; membership comes from the X3DUOM profile and componentInfo data, and the report lists the component statements that would fix it), missing geometry/appearance on Shapes, empty grouping nodes, duplicate DEFs, USE/DEF consistency (a DEF named by a ROUTE, IMPORT or EXPORT counts as used) and USE-before-DEF ordering, wrong or defaulted containerField (with the canonical field suggested), ROUTE field/access-type/type validity (honoring Script and ProtoInstance declared interfaces and the spec's set_X/X_changed aliases), interpolator key/keyValue length mismatches, naming conventions (periods and hyphens in DEF/USE/name values), and missing Viewpoints. Adapted from [niknarra/x3d-mcp](https://github.com/niknarra/x3d-mcp) (Nikhil Narra, Nicholas Polys -- Virginia Tech / Web3D Consortium).
+4. **Semantic checks** -- imperative Python checks for authoring-level bugs XSD cannot express: nodes outside the declared profile and `<component>` statements (ISO/IEC 19775-1 clause 7.2.5; membership comes from the X3DUOM profile and componentInfo data, and the report lists the component statements that would fix it), missing geometry/appearance on Shapes, empty grouping nodes, duplicate DEFs, USE/DEF consistency (a DEF named by a ROUTE, IMPORT or EXPORT counts as used) and USE-before-DEF ordering, wrong or defaulted containerField (with the canonical field suggested), more than one node filed in an SFNode field (two Material nodes in one Appearance pass the XSD; the X3DUOM field type decides), ROUTE field/access-type/type validity (honoring Script and ProtoInstance declared interfaces and the spec's set_X/X_changed aliases), interpolator key/keyValue length mismatches, naming conventions (periods and hyphens in DEF/USE/name values), and missing Viewpoints. Adapted from [niknarra/x3d-mcp](https://github.com/niknarra/x3d-mcp) (Nikhil Narra, Nicholas Polys -- Virginia Tech / Web3D Consortium).
 
 ### X3DUOM as Foundation
 
@@ -179,23 +179,40 @@ x3d_mcp/
       scene_ops.py         # Scene CRUD: modify, remove, move nodes
       animate.py           # Animation chain generation (TimeSensor + Interpolator + ROUTE)
       semantics.py         # SPARQL query tools over the bundled X3D Ontology
+      semantic_web.py      # scene_to_rdf, sparql_scene, shacl_validate, rdf_infer, ontology_vs_gate
+      scene_brief.py       # scene_brief (a thin wrapper over x3d_utils/scene_brief.py)
+      scene_evidence.py    # scene_evidence (a thin wrapper over x3d_utils/scene_evidence.py)
       splats.py            # splat_inspect, splat_chunk (optional numpy)
       prompts.py           # MCP prompts for guided workflows
     x3d_utils/
       scene.py             # Scene graph state management
       x3duom.py            # X3DUOM parser, node/field metadata
       tooltips.py          # X3D-Edit tooltip overlay for enriched descriptions
-      ontology.py          # rdflib loader for the X3D Ontology
+      ontology.py          # rdflib loader for the X3D Ontology (4.0 default, 4.1 by document version)
+      scene_rdf.py         # X3D -> Turtle by the X3dToTurtle.xslt conventions (xpath_mini.py evaluates its rules)
+      semantic_web.py      # Scene graphs, guarded SPARQL, SHACL, inference, map vs gate, instrument
+      scene_brief.py       # The budgeted, trust-tiered scene brief (pure functions)
+      scene_evidence.py    # Claims about a scene's values checked against their sources (pure functions)
+      x3dtrace.py          # The quote-find-compare-locate engine, vendored from x3d.ML (stdlib only; NOTICE-x3dtrace.md)
       source.py            # Inline-content / file-path input resolver
     transfer/              # Blob store and routes (blobs.py, routes.py); SPZ/PLY readers, chunker, inspector (spz.py, ply.py, chunk.py, inspect_splats.py)
     validation/
       validate.py          # XSD + JSON validation pipeline
+      data_checks.py       # Cross-field, reference and file checks matched to the glTF-Validator code list
+      usd_checks.py        # Mesh, physics and file checks answering OpenUSD, Omniverse Asset Validator and SimReady rules
+      simready_checks.py   # The X3D SimReady profile (opt-in): provenance, thumbnail, metres, mesh form, body counts, semantic labels
+      simready_vocab.py    # Closed label vocabularies for it, generated from the pinned SimReady rulebook (tests/build_simready_vocab.py)
+      inert_checks.py      # Wired legally, does nothing: sensors with nothing to sense, clocks that never start, outputs routed nowhere
+      plays_checks.py      # Legal, plays or draws wrong: swapped drag limits, uncalled Script functions, inside-out meshes, unlit scenes, ...
+      model_checks.py      # Read from the object model: a vector or array value outside its stated range, a string not in its closed list, a node switched off for good, a low end above its high end, a file of the wrong kind, a media clock set in 1970, a second background nothing can bind
+      court4_checks.py     # From blind court 4's misses: a drag hit point used as a position, browser key codes for action keys, a follower fed through set_value, bind on press and release, a USE with fields of its own, a set entry left as metadata
       semantic.py          # Layer 4 semantic checks (DEF/USE, ROUTE validity and order, colour range, H-Anim names, containerField, naming, ...)
       listvalues.py        # Linear-time reading of numeric field values, for when libxml2's pattern engine gives up
       oversize.py          # What validate_xml does when libxml2's 10 MB start-tag limit stops a scene
       splat_arrays.py      # Vectorised GaussianSplats array checks for that case
       autofix.py           # containerField autofixer
-      schemas/             # Bundled x3d-4.1.xsd, x3d-4.1.dtd, X3DUOM 4.1, X3dOntology4.0.ttl
+      schemas/             # Bundled x3d-4.1.xsd, x3d-4.1.dtd, X3DUOM 4.1, X3dOntology4.0.ttl and 4.1.ttl,
+                           # X3dToTurtle-tables.json, shapes/x3d-core.shacl.ttl
   dataset/
     schema.py              # Canonical training example schema, normalization
     normalize.py           # JSONL schema normalization CLI
@@ -247,7 +264,8 @@ x3d_mcp/
 |------|-------------|
 | `validate_x3d` | Validate an X3D document (XML or JSON) against the XSD schema. Accepts inline `content` or a `path` (stdio transport only). Returns pass/fail with detailed error messages. |
 | `validate_current_scene` | Validate the current granular scene -- both the XSD schema check and the semantic checks. |
-| `validate_semantic` | Run semantic checks beyond XSD: profile and component conformance (with the component statements to add), Shape completeness, empty groups, duplicate DEFs, USE/DEF consistency and ordering, containerField correctness, ROUTE validity (including Script/ProtoInstance interfaces, IMPORT names and set_X/X_changed aliases), ROUTE order (a ROUTE must follow the nodes it names, in the same scope), colour components outside 0..1 (including the cases the XSD patterns let through), H-Anim 2.0 joint and segment names (1.x aliases, prefixes, case variants), interpolator key lengths, naming conventions, missing Viewpoints. Returns a markdown report. |
+| `x3d_json_schema` | A node-restricted X3D 4.0 JSON Schema for structured output / constrained decoding: name the scene nodes (`nodes="Transform,Shape,Box"` or `preset="starter"`), get a schema of a few KB instead of the 503 KB full file. Documents that satisfy it also pass `validate_x3d` with `encoding="json"`. See `src/validation/llm_schema.py`. |
+| `validate_semantic` | Run semantic checks beyond XSD: profile and component conformance (with the component statements to add), Shape completeness, empty groups, duplicate DEFs, USE/DEF consistency and ordering, containerField correctness, one node per SFNode field (`sfnode-multiple`), geodetic latitude and longitude in range (`geo-coordinate-range`), ROUTE validity (including Script/ProtoInstance interfaces, IMPORT names and set_X/X_changed aliases), ROUTE order (a ROUTE must follow the nodes it names, in the same scope), colour components outside 0..1 (including the cases the XSD patterns let through), H-Anim 2.0 joint and segment names (1.x aliases, prefixes, case variants), interpolator key lengths, naming conventions, missing Viewpoints, and the data checks matched to the Khronos glTF-Validator (USE type and cycles, per-vertex counts, face sizes, declared bounds, unit normals and rotation axes, clip distances, texture mappings, H-Anim skin weights; see `docs/GLTF-VALIDATOR-PARITY.md`), and the checks answering the USD rulebooks (manifold edges, zero-area faces, normals against the winding, unused and colocated points, coordinate precision, coincident shapes, rigid-body inertia, shared bodies, joint loops, colliders and their overlaps; see `docs/USD-VALIDATION-PARITY.md`), and OrientationInterpolator steps that play the other way, never turn, or sit on a half turn (`docs/ORIENTATION-STEPS.md`). Returns a markdown report. |
 | `autofix_x3d` | Rewrite wrong or defaulted containerField values to the canonical field and return the corrected document. |
 | `repair_x3d` | Apply every fix the validators name and return the repaired document: containerField corrections, a missing profile or version, the version raised to the lowest one that has every node used, the `<component>` statements the profile check asks for, DOCTYPE and schema location updated, the `https` XMLSchema-instance namespace corrected. Returns the list of changes with reasons, what is left for a human (`unfixable`), and the re-validation of the result. |
 
@@ -291,6 +309,36 @@ Extensions that ground their concepts in X3D Ontology **4.1** are rewritten to t
 ```sparql
 SELECT ?concept ?node WHERE { ?concept sc:x3dNode ?node }
 ```
+
+### Semantic Web Tools
+
+A scene as RDF, checked with SPARQL and SHACL next to the XML validators. The ontology proposes, the shapes dispose, the validators gate. See [docs/semantic-web-tools.md](docs/semantic-web-tools.md).
+
+| Tool | Description |
+|------|-------------|
+| `scene_to_rdf` | X3D to Turtle by the conventions of the Consortium's `X3dToTurtle.xslt` (DEF-named individuals, `has<containerField>` links with DTD defaults, rdf:Lists for vectors and colours), in Python. The graph is kept for the session under a `graph_id`. |
+| `sparql_scene` | SELECT/ASK over a scene graph joined with the X3D Ontology 4.1 (or 4.0). Same guard as `query_ontology` (no UPDATE, SERVICE or FROM), deadline, row cap, stable pages. |
+| `shacl_validate` | The bundled `x3d-core` SHACL shapes: colour and scalar ranges, SFColor arity, Shape geometry, USE type and target, Viewpoint, ROUTE endpoints, field domains, children types, unique DEF. Each result has a `check_id` and a `fix_hint`; `extra_shapes_ttl` adds your own. |
+| `rdf_infer` | What reasoning adds, per node: subclass types by default; the RDFS / OWL-RL closure with a per-node type count and an explanation of it. |
+| `ontology_vs_gate` | Where a node may go, three ways: the ontology's `node_parents`, the X3DUOM's `where_can_place`, the XSD; with the counting rules. |
+
+Every answer carries `instrument` (commit, ontology / shapes / X3DUOM sha256, rdflib and pyshacl versions) for `claim_append`.
+
+### Brief Tools
+
+A scene described in a size you set, without the scene's own words. See [docs/scene-brief.md](docs/scene-brief.md).
+
+| Tool | Description |
+|------|-------------|
+| `scene_brief` | A trust-tiered description of a scene within a hard `budget_bytes` cap: node census, the authored pose's bounding box, first viewpoint, lights, materials, ROUTE counts, and the XSD and semantic verdicts as structure (never their messages). Text the author wrote (DEF names, `meta`, titles, descriptions, urls, Script source, comments) is counted and digested under `untrusted`, and quoted there only on request. Read-only; `return_mode` full, summary or blob. |
+
+### Evidence Tools
+
+The quote behind a value, checked by code. A writer lists, per value, the exact words it read the value from; the tool finds the quote in its source, compares the value with it, and binds the value to the scene's own attribute. Verdicts `verified`, `reworded`, `check`, `unchecked`. No model is called. See [docs/scene-evidence.md](docs/scene-evidence.md).
+
+| Tool | Description |
+|------|-------------|
+| `scene_evidence` | Claims `{field, value, quote, source}` against the sources they cite and against the scene: FIND (is the quote there), COMPARE (is the value in it, with unit, colour-name and number-word readings accepted only when the quote itself carries the evidence), BIND (does the scene hold the value). Items carry verdicts, offsets, line and column and the `n<k>` handles of `scene_brief`; a quote or value is never repeated unless `text="quoted"`. `expect="inventory"` adds coverage over the scene's value-bearing attributes. Read-only; `return_mode` full, summary or blob. |
 
 ### Render Tools
 
@@ -351,6 +399,7 @@ Guided multi-step workflows. Prompts steer the LLM through the right tool sequen
 |--------|----------|-------------|
 | `build_scene` | `description` | Step-by-step guide to build an X3D scene from scratch. Covers both workflow and granular paths, validation, and X3DOM rendering. |
 | `audit_scene` | `content` | Audit existing X3D content for schema and authoring issues. Walks through `validate_x3d`, `validate_semantic`, `describe_node`, and the scene CRUD tools. |
+| `semantic_audit` | `content`, `focus` | Audit what a scene means: `scene_to_rdf`, `sparql_scene`, `shacl_validate`, then `validate_x3d` / `validate_semantic`, with each verified finding recorded by `claim_append`. |
 | `animate_scene` | `target_description` | Add animation. Walks through `x3d_animation_info`, `describe_node`, `animate_x3d_node`, validation, and rendering. |
 | `convert_to_x3dom` | -- | Convert X3D content to a browser-viewable X3DOM HTML page via `validate_x3d` and `x3dom_page`. |
 
@@ -437,7 +486,8 @@ Full node reference: [docs/x3d-node-reference.md](docs/x3d-node-reference.md)
 | `lxml` | >=6.0 | XSD validation, Schematron validation, XSLT transforms |
 | `xmlschema` | >=4.3 | Pure-Python XSD validation (fallback) |
 | `jsonschema` | >=4.26 | JSON Schema validation for X3D JSON encoding |
-| `rdflib` | >=7.0 | SPARQL queries over the bundled X3D Ontology |
+| `rdflib` | >=7.0 | SPARQL queries over the bundled X3D Ontology and scene graphs |
+| `pyshacl` | >=0.30,<1 | `shacl_validate`; its `owlrl` dependency runs the `rdfs` / `owl-rl` profiles of `rdf_infer` |
 | `numpy`, `zstandard` | >=1.26, >=0.23 (optional `[splat]` extra) | Reading SPZ and PLY splat files (`splat_inspect`, `splat_chunk`); `zstandard` is for SPZ version 4 |
 | `playwright` | >=1.40 (optional `[render]` extra) | Headless Chromium for `render_image` / `render_current_scene` |
 | X\_ITE | 16.4.3, pinned, loaded from jsDelivr at render time | WebGL engine behind `render_image`; set `X3D_MCP_XITE_JS` to a locally served `x_ite.min.js` for offline use (see Rendering offline) |
@@ -479,6 +529,9 @@ The test container mounts `src/` and `tests/` from the host. Logs are written to
 | [docs/x3d-validation-strategy.md](docs/x3d-validation-strategy.md) | Validation approach: X3DUOM parsing, XSD, Schematron, containerField rules |
 | [docs/ecosystem-research.md](docs/ecosystem-research.md) | Survey of existing tools, Python vs TypeScript analysis, community resources |
 | [docs/transfer-layer.md](docs/transfer-layer.md) | Large scenes: the blob store, `/blob` upload routes, `blob_id` / `return_mode` on the tools, operator settings |
+| [docs/semantic-web-tools.md](docs/semantic-web-tools.md) | Scenes as RDF: `scene_to_rdf` conventions and fidelity, `sparql_scene`, the `x3d-core` SHACL shapes, `rdf_infer`, `ontology_vs_gate`, `instrument`, limits |
+| [docs/scene-brief.md](docs/scene-brief.md) | `scene_brief`: a budgeted, trust-tiered scene description; the facets, the budget ladder, what is kept out and why, limits, what was measured |
+| [docs/scene-evidence.md](docs/scene-evidence.md) | `scene_evidence`: the quote behind a value, checked by code; the verdicts, the field forms, what is kept out, limits, what was measured |
 | [docs/splats.md](docs/splats.md) | Gaussian splats: `splat_inspect`, `splat_chunk`, the chunked envelope, the oversize verdict of `validate_x3d`, limits, what was and was not verified |
 
 ## External References
