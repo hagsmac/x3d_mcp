@@ -43,7 +43,7 @@ sys.stdout = sys.stderr
 from tools import (
     workflow, granular, convert, query, validate_tool, render, scene_ops, animate,
     claims as claim_tools, prompts, semantics, semantic_web, scene_brief as brief_tools,
-    scene_evidence as evidence_tools, source_tools,
+    scene_evidence as evidence_tools, source_tools, perceive as perceive_tool,
 )
 from tools import transfer as blob_tools
 from tools import splats as splat_tools
@@ -161,6 +161,7 @@ claim_tools.register(mcp)
 brief_tools.register(mcp)
 evidence_tools.register(mcp)
 source_tools.register(mcp)
+perceive_tool.register(mcp)
 
 if _SPLATS:
     splat_tools.register(mcp)
