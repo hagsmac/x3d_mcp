@@ -72,6 +72,9 @@ def test_is_mjcf_is_linear_on_a_wall_of_comments():
     '<asset><texture name="t" type="2d" builtin="checker" width="100000" rgb1="1 1 1" rgb2="0 0 0"/></asset>',
     '<worldbody><flexcomp name="f" type="grid" spacing="0.1 0.1 0.1" radius="0.01"/></worldbody>',
     '<worldbody><composite type="particle"/></worldbody>',
+    '<asset><texture name="t" builtin="flat" width="3000" rgb1="1 1 1"/></asset>',
+    '<asset>' + '<texture name="t%d" type="2d" builtin="flat" width="1500" height="1500" rgb1="1 1 1"/>' * 0 + ''.join('<texture name="t%d" type="2d" builtin="flat" width="1400" height="1400" rgb1="1 1 1"/>' % i for i in range(5)) + '</asset>',
+    '<worldbody><composite type="particle" count="2 1 1" vertex="' + ' '.join('0 0 0' for _ in range(500)) + '"/></worldbody>',
     '<size memory="64G"/>',
     '<size nuserdata="999999999"/>',
 ])

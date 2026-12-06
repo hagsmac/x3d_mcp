@@ -86,6 +86,7 @@ MAX_ELEMENTS = 20_000
 MAX_HFIELD_CELLS = 250_000          # nrow * ncol
 MAX_TEXTURE_PIXELS = 4_000_000      # all faces counted
 MAX_TEXTURE_SIDE = 4_096
+MAX_TEXTURE_TOTAL = 8_000_000       # all textures together
 MAX_ARENA_BYTES = 256 * 1024 * 1024  # <size memory=...>
 MAX_USERDATA = 100_000
 _SIZE_CAPS = {"njmax": 100_000, "nconmax": 100_000, "nstack": 10_000_000, "nuserdata": MAX_USERDATA, "nkey": 1_000,
@@ -117,7 +118,8 @@ def _texture_pixels(el) -> int:
     if max(w, h) > MAX_TEXTURE_SIDE:
         raise UnsafeInput(f"MJCF <texture> side exceeds {MAX_TEXTURE_SIDE} pixels")
     w, h = w or h, h or w
-    return 6 * w * w if el.get("type", "2d") in ("cube", "skybox") else w * h
+    # MuJoCo's default texture type is "cube" (not "2d"), so a texture that does not say is sized as six faces
+    return w * h if el.get("type", "cube") == "2d" else 6 * w * w
 
 
 def _instances(el) -> int:
@@ -130,7 +132,8 @@ def _instances(el) -> int:
         return max(1, len(pts.split()) // 3)
     if "count" not in el.attrib:
         raise UnsafeInput(f"MJCF <{el.tag}> without an explicit count= is refused (its size must be stated)")
-    return max(1, _ints(el, "count"))
+    listed = max(len(el.get(a, "").split()) // 3 for a in ("vertex", "point"))   # coordinates listed outright also make bodies
+    return max(1, _ints(el, "count"), listed)
 
 
 def _mem_bytes(raw: str) -> int:
@@ -146,10 +149,10 @@ def check_before_compile(root: etree._Element) -> None:
     every nesting level (a product, not a sum), and cap the allocations a few attributes ask for."""
     if sum(1 for _ in root.iter()) > MAX_ELEMENTS:
         raise UnsafeInput(f"MJCF has more than {MAX_ELEMENTS} elements")
-    bodies = geoms = 0
+    bodies = geoms = pixels = 0
 
     def walk(el, mult: int) -> None:
-        nonlocal bodies, geoms
+        nonlocal bodies, geoms, pixels
         for ch in el:
             if not isinstance(ch.tag, str):
                 continue
@@ -168,8 +171,10 @@ def check_before_compile(root: etree._Element) -> None:
                 if _ints(ch, "nrow", 0) * _ints(ch, "ncol", 0) > MAX_HFIELD_CELLS:
                     raise UnsafeInput(f"MJCF <hfield> nrow x ncol exceeds {MAX_HFIELD_CELLS} cells")
             elif ch.tag == "texture":
-                if _texture_pixels(ch) > MAX_TEXTURE_PIXELS:
-                    raise UnsafeInput(f"MJCF <texture> exceeds {MAX_TEXTURE_PIXELS} pixels (cube and skybox: six faces)")
+                n = _texture_pixels(ch)
+                pixels += n
+                if n > MAX_TEXTURE_PIXELS or pixels > MAX_TEXTURE_TOTAL:
+                    raise UnsafeInput(f"MJCF textures exceed {MAX_TEXTURE_PIXELS} pixels each or {MAX_TEXTURE_TOTAL} in all (cube and skybox: six faces)")
             elif ch.tag == "size":
                 if "memory" in ch.attrib and _mem_bytes(ch.get("memory")) > MAX_ARENA_BYTES:
                     raise UnsafeInput(f"MJCF <size> memory exceeds {MAX_ARENA_BYTES} bytes")
