@@ -84,7 +84,8 @@ _MJCF_FILE_ATTRS = {"file", "fileright", "fileleft", "fileup", "filedown", "file
 
 MAX_ELEMENTS = 20_000
 MAX_HFIELD_CELLS = 250_000          # nrow * ncol
-MAX_TEXTURE_PIXELS = 4_000_000      # width * height
+MAX_TEXTURE_PIXELS = 4_000_000      # all faces counted
+MAX_TEXTURE_SIDE = 4_096
 MAX_ARENA_BYTES = 256 * 1024 * 1024  # <size memory=...>
 MAX_USERDATA = 100_000
 _SIZE_CAPS = {"njmax": 100_000, "nconmax": 100_000, "nstack": 10_000_000, "nuserdata": MAX_USERDATA, "nkey": 1_000,
@@ -107,6 +108,29 @@ def _ints(el, attr: str, default: int = 1) -> int:
     for v in vals:
         out *= v
     return out
+
+
+def _texture_pixels(el) -> int:
+    """Pixels MuJoCo would allocate for a <texture>: a cube or skybox is six faces of width x width (height is not
+    its size); anything else is width x height, and a side that is missing counts as the other one, never as 0."""
+    w, h = _ints(el, "width", 0), _ints(el, "height", 0)
+    if max(w, h) > MAX_TEXTURE_SIDE:
+        raise UnsafeInput(f"MJCF <texture> side exceeds {MAX_TEXTURE_SIDE} pixels")
+    w, h = w or h, h or w
+    return 6 * w * w if el.get("type", "2d") in ("cube", "skybox") else w * h
+
+
+def _instances(el) -> int:
+    """How many bodies a <composite> or <flexcomp> adds. Its size must be stated: from count (a product), or for a
+    direct flexcomp from the points listed. A missing count is refused, not assumed to be 1."""
+    if el.tag == "flexcomp" and el.get("type") == "direct":
+        pts = el.get("point")
+        if pts is None:
+            raise UnsafeInput("MJCF <flexcomp type=direct> without point= is refused")
+        return max(1, len(pts.split()) // 3)
+    if "count" not in el.attrib:
+        raise UnsafeInput(f"MJCF <{el.tag}> without an explicit count= is refused (its size must be stated)")
+    return max(1, _ints(el, "count"))
 
 
 def _mem_bytes(raw: str) -> int:
@@ -133,7 +157,7 @@ def check_before_compile(root: etree._Element) -> None:
             if ch.tag == "replicate":
                 m = mult * _ints(ch, "count")
             elif ch.tag in ("composite", "flexcomp"):
-                n = mult * max(1, _ints(ch, "count"))
+                n = mult * _instances(ch)
                 bodies += n
                 geoms += n
             elif ch.tag == "body":
@@ -144,8 +168,8 @@ def check_before_compile(root: etree._Element) -> None:
                 if _ints(ch, "nrow", 0) * _ints(ch, "ncol", 0) > MAX_HFIELD_CELLS:
                     raise UnsafeInput(f"MJCF <hfield> nrow x ncol exceeds {MAX_HFIELD_CELLS} cells")
             elif ch.tag == "texture":
-                if _ints(ch, "width", 0) * _ints(ch, "height", 0) > MAX_TEXTURE_PIXELS:
-                    raise UnsafeInput(f"MJCF <texture> width x height exceeds {MAX_TEXTURE_PIXELS} pixels")
+                if _texture_pixels(ch) > MAX_TEXTURE_PIXELS:
+                    raise UnsafeInput(f"MJCF <texture> exceeds {MAX_TEXTURE_PIXELS} pixels (cube and skybox: six faces)")
             elif ch.tag == "size":
                 if "memory" in ch.attrib and _mem_bytes(ch.get("memory")) > MAX_ARENA_BYTES:
                     raise UnsafeInput(f"MJCF <size> memory exceeds {MAX_ARENA_BYTES} bytes")

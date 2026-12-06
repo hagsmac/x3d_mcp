@@ -67,6 +67,11 @@ def test_is_mjcf_is_linear_on_a_wall_of_comments():
     '<worldbody><flexcomp name="f" type="grid" count="1000 1000 1" spacing="0.1 0.1 0.1" radius="0.01"/></worldbody>',
     '<asset><hfield name="h" nrow="100000" ncol="100000" size="1 1 1 0.1"/></asset>',
     '<asset><texture name="t" type="2d" builtin="checker" width="100000" height="100000" rgb1="1 1 1" rgb2="0 0 0"/></asset>',
+    '<asset><texture name="t" type="cube" builtin="flat" width="100000" rgb1="1 1 1"/></asset>',
+    '<asset><texture name="t" type="skybox" builtin="gradient" width="3000" rgb1="1 1 1" rgb2="0 0 0"/></asset>',
+    '<asset><texture name="t" type="2d" builtin="checker" width="100000" rgb1="1 1 1" rgb2="0 0 0"/></asset>',
+    '<worldbody><flexcomp name="f" type="grid" spacing="0.1 0.1 0.1" radius="0.01"/></worldbody>',
+    '<worldbody><composite type="particle"/></worldbody>',
     '<size memory="64G"/>',
     '<size nuserdata="999999999"/>',
 ])
@@ -80,3 +85,9 @@ def test_expensive_models_are_refused_before_compiling(snippet):
 def test_a_small_replicate_still_compiles():
     m = compile_mjcf('<mujoco><worldbody><replicate count="5" offset="1 0 0"><body><geom size="0.1"/></body></replicate></worldbody></mujoco>')
     assert m.ngeom == 5
+
+
+def test_a_direct_flexcomp_is_counted_by_its_points():
+    pts = " ".join("0 0 0" for _ in range(500))
+    with pytest.raises(UnsafeInput):
+        compile_mjcf(f'<mujoco><worldbody><flexcomp name="f" type="direct" dim="1" point="{pts}"/></worldbody></mujoco>')
