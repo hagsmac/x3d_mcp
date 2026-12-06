@@ -38,19 +38,38 @@ def _parser() -> etree.XMLParser:
     )
 
 
+_DECL = re.compile(r"""\A\s*<\?xml[^>]*?encoding\s*=\s*["']([^"']+)["']""", re.I)
+
+
 def parse_xml(text: str | bytes, label: str = "XML") -> etree._Element:
-    """Parse untrusted XML: size cap, DTD/entity refusal before parsing, hardened lxml parser."""
+    """Parse untrusted XML: size cap, DTD/entity refusal before parsing, hardened lxml parser.
+
+    One document for every parser: the screening below runs on exactly the characters lxml parses. Input must be UTF-8
+    (a UTF-16 document or a declaration naming another encoding would be read one way by this screen and another by the
+    next parser; a UTF-16 DTD would not even match the DTD probe), and the bridge hands MuJoCo the re-serialised tree
+    (canonical_mjcf), not the text it was sent."""
     if isinstance(text, bytes):
         if len(text) > MAX_XML_BYTES:
             raise UnsafeInput(f"{label} exceeds {MAX_XML_BYTES} bytes")
-        probe = text.decode("utf-8", errors="replace")
+        try:
+            probe = text.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise UnsafeInput(f"{label} must be UTF-8 text") from exc
     else:
-        if len(text.encode("utf-8")) > MAX_XML_BYTES:
+        if len(text.encode("utf-8", errors="surrogatepass")) > MAX_XML_BYTES:
             raise UnsafeInput(f"{label} exceeds {MAX_XML_BYTES} bytes")
         probe = text
+    if probe.startswith("\ufeff"):
+        probe = probe[1:]
+    decl = _DECL.match(probe)
+    if decl and decl.group(1).lower().replace("_", "-") not in ("utf-8", "utf8", "us-ascii", "ascii"):
+        raise UnsafeInput(f"{label}: only UTF-8 is accepted (the declaration says {decl.group(1)[:20]!r})")
     if _DTD.search(probe):
         raise UnsafeInput(f"{label}: DTD/entity declarations are refused")
-    data = text.encode("utf-8") if isinstance(text, str) else text
+    try:
+        data = probe.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise UnsafeInput(f"{label} is not valid text") from exc
     try:
         return etree.fromstring(data, _parser())
     except etree.XMLSyntaxError as exc:
@@ -61,6 +80,90 @@ def parse_xml(text: str | bytes, label: str = "XML") -> etree._Element:
 _MJCF_FORBIDDEN_TAGS = {"include", "plugin", "extension", "instance", "model"}
 _MJCF_FILE_ATTRS = {"file", "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback",
                     "meshdir", "texturedir", "assetdir", "content_type"}
+
+
+MAX_ELEMENTS = 20_000
+MAX_HFIELD_CELLS = 250_000          # nrow * ncol
+MAX_TEXTURE_PIXELS = 4_000_000      # width * height
+MAX_ARENA_BYTES = 256 * 1024 * 1024  # <size memory=...>
+MAX_USERDATA = 100_000
+_SIZE_CAPS = {"njmax": 100_000, "nconmax": 100_000, "nstack": 10_000_000, "nuserdata": MAX_USERDATA, "nkey": 1_000,
+              "nuser_body": 100, "nuser_jnt": 100, "nuser_geom": 100, "nuser_site": 100, "nuser_cam": 100,
+              "nuser_tendon": 100, "nuser_actuator": 100, "nuser_sensor": 100}
+
+
+def _ints(el, attr: str, default: int = 1) -> int:
+    """The product of a space-separated integer attribute (count="3 4 5" -> 60); anything else is refused."""
+    raw = el.get(attr)
+    if raw is None:
+        return default
+    try:
+        vals = [int(v) for v in raw.split()]
+    except ValueError as exc:
+        raise UnsafeInput(f"MJCF <{el.tag}> {attr}={raw[:30]!r} is not a list of integers") from exc
+    if not vals or any(v < 0 for v in vals):
+        raise UnsafeInput(f"MJCF <{el.tag}> {attr}={raw[:30]!r} is not a list of counts")
+    out = 1
+    for v in vals:
+        out *= v
+    return out
+
+
+def _mem_bytes(raw: str) -> int:
+    m = re.fullmatch(r"\s*(\d+)\s*([KMGT]?)\s*", raw, re.I)
+    if not m:
+        raise UnsafeInput(f"MJCF <size> memory={raw[:30]!r} is not a size")
+    return int(m.group(1)) * {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}[m.group(2).upper()]
+
+
+def check_before_compile(root: etree._Element) -> None:
+    """Refuse what would be expensive to compile, from the parsed tree and before MuJoCo sees it. check_model_size still
+    applies the exact counts afterwards; these are estimates that expand <replicate>, <composite> and <flexcomp> through
+    every nesting level (a product, not a sum), and cap the allocations a few attributes ask for."""
+    if sum(1 for _ in root.iter()) > MAX_ELEMENTS:
+        raise UnsafeInput(f"MJCF has more than {MAX_ELEMENTS} elements")
+    bodies = geoms = 0
+
+    def walk(el, mult: int) -> None:
+        nonlocal bodies, geoms
+        for ch in el:
+            if not isinstance(ch.tag, str):
+                continue
+            m = mult
+            if ch.tag == "replicate":
+                m = mult * _ints(ch, "count")
+            elif ch.tag in ("composite", "flexcomp"):
+                n = mult * max(1, _ints(ch, "count"))
+                bodies += n
+                geoms += n
+            elif ch.tag == "body":
+                bodies += mult
+            elif ch.tag == "geom":
+                geoms += mult
+            elif ch.tag == "hfield":
+                if _ints(ch, "nrow", 0) * _ints(ch, "ncol", 0) > MAX_HFIELD_CELLS:
+                    raise UnsafeInput(f"MJCF <hfield> nrow x ncol exceeds {MAX_HFIELD_CELLS} cells")
+            elif ch.tag == "texture":
+                if _ints(ch, "width", 0) * _ints(ch, "height", 0) > MAX_TEXTURE_PIXELS:
+                    raise UnsafeInput(f"MJCF <texture> width x height exceeds {MAX_TEXTURE_PIXELS} pixels")
+            elif ch.tag == "size":
+                if "memory" in ch.attrib and _mem_bytes(ch.get("memory")) > MAX_ARENA_BYTES:
+                    raise UnsafeInput(f"MJCF <size> memory exceeds {MAX_ARENA_BYTES} bytes")
+                for k, cap in _SIZE_CAPS.items():
+                    if k in ch.attrib and _ints(ch, k, 0) > cap:
+                        raise UnsafeInput(f"MJCF <size> {k} exceeds {cap}")
+            if bodies > MAX_BODIES or geoms > MAX_GEOMS:
+                raise UnsafeInput(f"MJCF expands to more than {MAX_BODIES} bodies or {MAX_GEOMS} geoms "
+                                  f"(estimated before compiling, <replicate>/<composite>/<flexcomp> counted as products)")
+            walk(ch, m)
+
+    walk(root, 1)
+
+
+def canonical_mjcf(root: etree._Element) -> str:
+    """The screened tree as text: what MuJoCo is given, so it parses exactly what was screened (no declaration,
+    no leading comments, no processing instructions, entities already refused)."""
+    return etree.tostring(root, encoding="unicode")
 
 
 def screen_mjcf(xml: str) -> etree._Element:
@@ -78,6 +181,7 @@ def screen_mjcf(xml: str) -> etree._Element:
             raise UnsafeInput(f"MJCF attribute {sorted(bad)[0]}= on <{el.tag}> is refused (file access)")
         if "plugin" in el.attrib:
             raise UnsafeInput(f"MJCF plugin reference on <{el.tag}> is refused")
+    check_before_compile(root)
     return root
 
 

@@ -28,7 +28,7 @@ import numpy as np
 
 from mujoco_bridge import PROTOCOL
 from mujoco_bridge.contract import mj_to_x3d, rotation_to_x3d
-from mujoco_bridge.safety import check_model_size, clip_name, screen_mjcf
+from mujoco_bridge.safety import canonical_mjcf, check_model_size, clip_name, screen_mjcf
 
 SNAPSHOT_PROFILE = "mjcf-snapshot/0"
 _GT = mujoco.mjtGeom
@@ -68,9 +68,9 @@ def _mf(*strings: str) -> str:
 
 def compile_mjcf(xml: str) -> mujoco.MjModel:
     """Screen (no includes, files or plugins), compile from a string, then apply size limits."""
-    screen_mjcf(xml)
+    canon = canonical_mjcf(screen_mjcf(xml))   # MuJoCo compiles the screened tree, not the text it was sent
     try:
-        model = mujoco.MjModel.from_xml_string(xml)
+        model = mujoco.MjModel.from_xml_string(canon)
     except ValueError as exc:
         raise ValueError(f"MuJoCo could not compile the MJCF: {exc}") from exc
     check_model_size(model)

@@ -64,7 +64,26 @@ def _x3d_checks(text: str) -> dict:
 
 
 def _is_mjcf(text: str) -> bool:
-    return re.match(r"\s*(<\?xml[^>]*\?>\s*)?(<!--.*?-->\s*)*<mujoco\b", text, re.S) is not None
+    """Does the document open with <mujoco>? A linear scan: the declaration and any leading comments are skipped with
+    str.find, so a long run of comments cannot cost more than its length (the regex this replaces backtracked)."""
+    i, n = 0, len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    if text.startswith("<?xml", i):
+        j = text.find("?>", i)
+        if j < 0:
+            return False
+        i = j + 2
+    while True:
+        while i < n and text[i].isspace():
+            i += 1
+        if not text.startswith("<!--", i):
+            break
+        j = text.find("-->", i + 4)
+        if j < 0:
+            return False
+        i = j + 3
+    return text.startswith("<mujoco", i) and (i + 7 >= n or not (text[i + 7].isalnum() or text[i + 7] in "_-.:"))
 
 
 def _resolve_physics(kind: str, data, label: str) -> dict:
